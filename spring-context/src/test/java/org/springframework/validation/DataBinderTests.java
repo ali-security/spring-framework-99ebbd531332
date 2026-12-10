@@ -716,18 +716,21 @@ public class DataBinderTests {
 	public void testBindingWithDisallowedFields() throws BindException {
 		TestBean rod = new TestBean();
 		DataBinder binder = new DataBinder(rod);
-		binder.setDisallowedFields("age");
+		binder.setDisallowedFields(" ", "\t", "favouriteColour", null, "age");
 		MutablePropertyValues pvs = new MutablePropertyValues();
 		pvs.add("name", "Rod");
 		pvs.add("age", "32x");
+		pvs.add("favouriteColour", "BLUE");
 
 		binder.bind(pvs);
 		binder.close();
 		assertTrue("changed name correctly", rod.getName().equals("Rod"));
 		assertTrue("did not change age", rod.getAge() == 0);
+		assertNull("did not change favourite colour", rod.getFavouriteColour());
 		String[] disallowedFields = binder.getBindingResult().getSuppressedFields();
-		assertEquals(1, disallowedFields.length);
-		assertEquals("age", disallowedFields[0]);
+		assertEquals(2, disallowedFields.length);
+		assertTrue(ObjectUtils.containsElement(disallowedFields, "age"));
+		assertTrue(ObjectUtils.containsElement(disallowedFields, "favouriteColour"));
 	}
 
 	@Test
@@ -754,7 +757,7 @@ public class DataBinderTests {
 		TestBean rod = new TestBean();
 		DataBinder binder = new DataBinder(rod);
 		binder.setAllowedFields("name", "age");
-		binder.setDisallowedFields("age");
+		binder.setDisallowedFields("AGE");
 		MutablePropertyValues pvs = new MutablePropertyValues();
 		pvs.add("name", "Rod");
 		pvs.add("age", "32x");
@@ -766,6 +769,81 @@ public class DataBinderTests {
 		String[] disallowedFields = binder.getBindingResult().getSuppressedFields();
 		assertEquals(1, disallowedFields.length);
 		assertEquals("age", disallowedFields[0]);
+	}
+
+	@Test  // CVE-2025-22233
+	public void testBindingWithMixedCaseDisallowedFieldsIsCaseInsensitive() throws BindException {
+		TestBean rod = new TestBean();
+		DataBinder binder = new DataBinder(rod);
+		binder.setDisallowedFields("aGe", "*OUChy", "SPOUSE.*");
+		MutablePropertyValues pvs = new MutablePropertyValues();
+		pvs.add("name", "Rod");
+		pvs.add("AGE", "32");
+		pvs.add("touchy", "Rod");
+		pvs.add("spouse.name", "Kerry");
+
+		binder.bind(pvs);
+		binder.close();
+
+		assertEquals("changed name correctly", "Rod", rod.getName());
+		assertEquals("did not change age", 0, rod.getAge());
+		assertNull("did not change touchy", rod.getTouchy());
+		assertNull("did not create spouse", rod.getSpouse());
+		String[] disallowedFields = binder.getBindingResult().getSuppressedFields();
+		assertEquals(3, disallowedFields.length);
+		assertTrue(ObjectUtils.containsElement(disallowedFields, "AGE"));
+		assertTrue(ObjectUtils.containsElement(disallowedFields, "touchy"));
+		assertTrue(ObjectUtils.containsElement(disallowedFields, "spouse.name"));
+	}
+
+	@Test  // CVE-2025-22233
+	public void testIsAllowedMatchesDisallowedPatternsIgnoringCase() {
+		DataBinder binder = new DataBinder(new TestBean());
+		binder.setDisallowedFields("age", "*Colour", "some*Map[*]", "SPOUSE.*");
+
+		// direct equality
+		assertFalse(binder.isAllowed("age"));
+		assertFalse(binder.isAllowed("AGE"));
+		assertFalse(binder.isAllowed("Age"));
+		// "*xxx"
+		assertFalse(binder.isAllowed("favouriteColour"));
+		assertFalse(binder.isAllowed("FAVOURITECOLOUR"));
+		// "xxx*yyy*"
+		assertFalse(binder.isAllowed("someMap[key]"));
+		assertFalse(binder.isAllowed("SOMEMAP[KEY]"));
+		// "xxx*"
+		assertFalse(binder.isAllowed("spouse.name"));
+		assertFalse(binder.isAllowed("Spouse.Name"));
+		// not matching
+		assertTrue(binder.isAllowed("name"));
+		assertTrue(binder.isAllowed("ages"));
+		assertTrue(binder.isAllowed("touchy"));
+	}
+
+	@Test  // CVE-2025-22233
+	public void testSetDisallowedFieldsStoresCanonicalPatternsWithoutLowercasing() {
+		DataBinder binder = new DataBinder(new TestBean());
+		binder.setDisallowedFields("Age", "SomeMap['KEY3']", "SPOUSE.*");
+
+		assertArrayEquals(new String[] {"Age", "SomeMap[KEY3]", "SPOUSE.*"}, binder.getDisallowedFields());
+	}
+
+	@Test  // CVE-2025-22233
+	public void testDisallowedFieldMatchingIsLocaleIndependent() {
+		Locale original = Locale.getDefault();
+		try {
+			Locale.setDefault(new Locale("tr"));
+			DataBinder binder = new DataBinder(new TestBean());
+			binder.setDisallowedFields("jedi", "someIntArray", "SPOUSE.*");
+
+			assertFalse(binder.isAllowed("JEDI"));
+			assertFalse(binder.isAllowed("Jedi"));
+			assertFalse(binder.isAllowed("SOMEINTARRAY"));
+			assertFalse(binder.isAllowed("spouse.name"));
+		}
+		finally {
+			Locale.setDefault(original);
+		}
 	}
 
 	@Test
@@ -800,7 +878,7 @@ public class DataBinderTests {
 		TestBean rod = new TestBean();
 		DataBinder binder = new DataBinder(rod);
 		binder.setAllowedFields("someMap[key1]", "someMap[key2]");
-		binder.setDisallowedFields("someMap['key3']", "someMap[key4]");
+		binder.setDisallowedFields("someMap['KEY3']", "SomeMap[key4]");
 
 		MutablePropertyValues pvs = new MutablePropertyValues();
 		pvs.add("someMap[key1]", "value1");
